@@ -275,4 +275,7 @@ def build_app():
 
 if __name__ == "__main__":
     db.init_db()
-    build_app().launch()
+    build_app().launch(
+        server_name="0.0.0.0",
+        server_port=int(os.environ.get("PORT", 7860)),
+    )
