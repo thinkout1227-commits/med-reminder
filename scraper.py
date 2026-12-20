@@ -229,12 +229,25 @@ def parse_clinics(html, doctor="", today=None):
     return sorted(results, key=lambda row: (row["visit_date"], list(SESSIONS.values()).index(row["session"]), row["doctor"]))
 
 
+import os
+
+CACHE_PATH = Path(__file__).with_name("schedule_cache.json")
+IS_RENDER = bool(os.environ.get("RENDER"))
+
+
 def _load_cached_clinics(department, doctor=""):
     if not CACHE_PATH.exists():
         return None
-    data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
-    rows = data.get(department, [])
+    try:
+        data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if department not in data:
+        return None
+    rows = data.get(department) or []
     key = _name_key(doctor)
+    if not key:
+        return list(rows)
     return [r for r in rows if key in _name_key(r.get("doctor", ""))]
 
 
@@ -243,10 +256,20 @@ def search_clinics(department, doctor=""):
     if department == "其他":
         raise ScraperError("請開啟官方班表確認科別後手動輸入。")
     if department not in CATALOG:
+        cached = _load_cached_clinics(department, doctor)
+        if cached is not None:
+            return cached
         raise ScraperError("未找到科別專屬班表，請手動輸入。")
+
+    # 雲端環境先走快取，避免每次查詢都等 ConnectTimeout
+    if IS_RENDER:
+        cached = _load_cached_clinics(department, doctor)
+        if cached:
+            print(f"[NTUH] Render using cached schedule for {department}", flush=True)
+            return cached
+
     try:
-        rows = parse_clinics(_fetch(CATALOG[department]), doctor)
-        return rows
+        return parse_clinics(_fetch(CATALOG[department]), doctor)
     except ScraperError:
         cached = _load_cached_clinics(department, doctor)
         if cached is not None:
