@@ -67,13 +67,44 @@ def discover_links(html, base=OFFICIAL_URL):
     return links
 
 
+DEFAULT_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
+    "Referer": OFFICIAL_URL,
+}
+
+CACHE_PATH = Path(__file__).with_name("schedule_cache.json")
+
+
 def _fetch(url):
-    try:
-        response = requests.get(url, timeout=(5, 12), headers={"Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8"})
-        response.raise_for_status()
-        return response.content
-    except requests.RequestException as exc:
-        raise ScraperError("目前無法連線到臺大醫院班表。請稍後再試，或手動輸入。") from exc
+    last_exc = None
+    for attempt in range(1, 3):
+        try:
+            response = requests.get(
+                url,
+                timeout=(5, 12),
+                headers=DEFAULT_HEADERS,
+            )
+            if response.status_code != 200:
+                print(
+                    f"[NTUH] attempt={attempt} status={response.status_code} "
+                    f"url={url} body={response.text[:200]!r}",
+                    flush=True,
+                )
+            response.raise_for_status()
+            return response.content
+        except requests.RequestException as exc:
+            last_exc = exc
+            print(
+                f"[NTUH] attempt={attempt} {type(exc).__name__}: {exc} url={url}",
+                flush=True,
+            )
+    raise ScraperError("目前無法連線到臺大醫院班表。請稍後再試，或手動輸入。") from last_exc
 
 
 def get_departments():
@@ -198,10 +229,27 @@ def parse_clinics(html, doctor="", today=None):
     return sorted(results, key=lambda row: (row["visit_date"], list(SESSIONS.values()).index(row["session"]), row["doctor"]))
 
 
+def _load_cached_clinics(department, doctor=""):
+    if not CACHE_PATH.exists():
+        return None
+    data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+    rows = data.get(department, [])
+    key = _name_key(doctor)
+    return [r for r in rows if key in _name_key(r.get("doctor", ""))]
+
+
 def search_clinics(department, doctor=""):
     department = ALIASES.get(department, department)
     if department == "其他":
         raise ScraperError("請開啟官方班表確認科別後手動輸入。")
     if department not in CATALOG:
         raise ScraperError("未找到科別專屬班表，請手動輸入。")
-    return parse_clinics(_fetch(CATALOG[department]), doctor)
+    try:
+        rows = parse_clinics(_fetch(CATALOG[department]), doctor)
+        return rows
+    except ScraperError:
+        cached = _load_cached_clinics(department, doctor)
+        if cached is not None:
+            print(f"[NTUH] fallback to cache for {department}", flush=True)
+            return cached
+        raise
